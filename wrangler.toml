@@ -12,6 +12,11 @@ CORS_ORIGINS = "*"
 API_TITLE = "Base API"
 SWAGGER_ENABLED = "true"
 AUDIT_LOG_RETENTION_DAYS = "90"
+# MCP sign-in (src/services/oauth.service.ts): OpenID Connect provider, e.g. Cloudflare Access for SaaS
+# (https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client_id>) or https://accounts.google.com.
+# Empty = /oauth/authorize answers 502. The client secret is a secret: wrangler secret put OIDC_CLIENT_SECRET
+OIDC_ISSUER = ""
+OIDC_CLIENT_ID = ""
 
 [[d1_databases]]
 binding = "DB"

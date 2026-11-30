@@ -69,51 +69,67 @@ src/
 │       ├── health.router.ts     # GET /health/live, GET /health/ready
 │       ├── auth.router.ts       # POST /auth/register, GET /auth/me
 │       ├── user.router.ts       # PATCH /users/{id}
-│       └── audit-log.router.ts  # GET /audit-logs
+│       ├── audit-log.router.ts  # GET /audit-logs
+│       ├── oauth.router.ts      # /.well-known/*, /oauth/*: authorization server per i client MCP
+│       ├── oauth-consent.page.ts # HTML della pagina di consenso
+│       └── mcp.router.ts        # POST /mcp: server MCP
 ├── core/
 │   ├── types.ts                 # Env (binding e vars), AppVariables, AppEnv
-│   ├── exceptions.ts            # AppError e sottoclassi (400, 401, 403, 404, 409, 502, 503)
+│   ├── crypto.ts                # Token casuali, sha256, base64, PKCE
+│   ├── exceptions.ts            # AppError e sottoclassi (400, 401, 403, 404, 409, 502, 503), OAuthError
 │   └── logger.ts                # logger JSON strutturato, livello da LOG_LEVEL
 ├── middleware/
 │   ├── index.ts
 │   ├── error-handler.ts         # handleError (app.onError), validationHook (422)
 │   ├── audit-log.middleware.ts  # withAuditLog
 │   ├── auth.middleware.ts       # withAuth, getBearerToken
+│   ├── mcp-auth.middleware.ts   # withMcpAuth: access token OAuth dei client MCP
 │   └── cors.middleware.ts       # withCors
 ├── db/
 │   └── database.ts              # getDb(d1): client Drizzle
 ├── integrations/
 │   ├── clients.ts               # Factory dei connettori
-│   └── auth/
-│       ├── base-token-verifier.ts   # Interfaccia TokenVerifier
-│       └── jwks-token-verifier.ts   # Verifica JWT via JWKS (Firebase, Auth0, Keycloak…)
+│   ├── auth/
+│   │   ├── base-token-verifier.ts   # Interfaccia TokenVerifier
+│   │   └── jwks-token-verifier.ts   # Verifica JWT via JWKS (Firebase, Auth0, Keycloak…)
+│   └── oidc/
+│       ├── base-oidc.client.ts      # Interfaccia OidcClient: login dei client MCP
+│       └── http-oidc.client.ts      # OpenID Connect con discovery (Cloudflare Access, Google…)
 ├── jobs/
 │   ├── index.ts                 # scheduled(): cron → job
-│   └── audit-log-retention.job.ts
+│   ├── audit-log-retention.job.ts
+│   └── oauth-retention.job.ts   # Codici, token e autorizzazioni OAuth scaduti
 ├── models/                      # Tabelle Drizzle (fonte delle migrazioni)
 │   ├── index.ts
 │   ├── audit-log.model.ts
+│   ├── oauth.model.ts           # Client, autorizzazioni in corso, codici e token OAuth
 │   └── user.model.ts
 ├── repositories/
 │   ├── audit-log.repository.ts
 │   ├── health.repository.ts
+│   ├── oauth-client.repository.ts, oauth-request.repository.ts, oauth-code.repository.ts, oauth-token.repository.ts
 │   └── user.repository.ts
 ├── schemas/                     # Contratto API (Zod)
 │   ├── audit-log.schema.ts
 │   ├── error.schema.ts
 │   ├── health.schema.ts
 │   ├── helpers.ts               # boolIntIn/Out per i booleani D1
+│   ├── oauth.schema.ts
 │   └── user.schema.ts
 └── services/
     ├── audit-log.service.ts
     ├── auth.service.ts
     ├── health.service.ts
+    ├── oauth.service.ts         # Authorization server OAuth 2.1 per i client MCP
+    ├── mcp.service.ts           # Protocollo MCP (JSON-RPC)
+    ├── mcp-tools.service.ts     # Strumenti MCP del progetto
     └── user.service.ts
 tests/
 ├── architecture.test.ts         # Layer, middleware, test per ogni rotta
 ├── apply-migrations.ts          # Applica le migrazioni al D1 locale dei test
 ├── api/
 │   ├── helpers.ts               # call(), auth(), uniqueId(), jsonBody()
+│   ├── oidc-helpers.ts          # Provider OIDC finto e giro OAuth completo: tokensFor()
 │   ├── app.test.ts              # 404, OpenAPI, CORS
 │   └── v1/*.router.test.ts      # Un file per router
 ├── jobs/                        # Test dei job cron
@@ -310,6 +326,7 @@ middleware: [withAuditLog('updateUser'), withAuth('admin')],      // almeno uno 
 
 - `POST /auth/register`: verifica il token dell'IDP ([integrazione JWKS](src/integrations/auth/jwks-token-verifier.ts), configurata da `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`) e crea l'utente con ruolo `user`.
 - Le rotte protette risolvono il token nell'utente registrato (con i ruoli salvati nel DB).
+- Il server MCP ha un'autenticazione sua, OAuth 2.1 con login presso un provider OIDC: vedi [Server MCP e OAuth](#server-mcp-e-oauth).
 
 ### Token mock (test locali)
 
@@ -327,6 +344,94 @@ Un token mock restituisce un utente sintetico con quei ruoli, senza leggere il D
 curl -H "Authorization: Bearer mock:bob:admin" \
   "http://localhost:3000/api/v1/audit-logs?start_date=2026-01-01&end_date=2026-12-31"
 ```
+
+## Server MCP e OAuth
+
+Il Worker è anche un **server MCP** (Model Context Protocol): Claude, ChatGPT, Cursor e gli altri client MCP si collegano a `https://<worker>/mcp`, l'utente entra con il provider di identità e approva il client, poi l'agente usa gli **strumenti** del progetto a nome di quell'utente e con i suoi ruoli. È lo stesso schema di Kris Agent, generalizzato: protocollo e OAuth sono pronti, un progetto scrive solo i suoi strumenti.
+
+### Come funziona
+
+```
+client MCP ──POST /mcp (senza token)──▶ 401 + WWW-Authenticate: resource_metadata=…
+           ──GET /.well-known/oauth-protected-resource/mcp, /.well-known/oauth-authorization-server
+           ──POST /oauth/register (registrazione dinamica, RFC 7591)
+browser    ──GET /oauth/authorize ──▶ provider OIDC (login Google, Access…) ──▶ GET /oauth/callback
+           ──pagina di consenso del Worker ──POST /oauth/consent──▶ redirect_uri del client ?code=…
+client MCP ──POST /oauth/token (code + PKCE) ──▶ access token 1 h, refresh 30 giorni ruotato
+           ──POST /mcp (Bearer mat_…) ──▶ tools/list, tools/call
+```
+
+| Pezzo | File | Cosa fa |
+|-------|------|---------|
+| Authorization server | [oauth.service.ts](src/services/oauth.service.ts), [oauth.router.ts](src/api/v1/oauth.router.ts) | OAuth 2.1: metadati (RFC 8414, RFC 9728), registrazione dinamica, codice con PKCE S256, refresh ruotati, pagina di consenso |
+| Login | [integrations/oidc/](src/integrations/oidc/), `getOidcClient` | Qualsiasi provider OpenID Connect con discovery: il Worker non tiene password |
+| Protocollo | [mcp.service.ts](src/services/mcp.service.ts), [mcp.router.ts](src/api/v1/mcp.router.ts) | JSON-RPC su Streamable HTTP senza sessioni: `initialize`, `ping`, `tools/list`, `tools/call`. Non va toccato |
+| Strumenti | [mcp-tools.service.ts](src/services/mcp-tools.service.ts) | L'unico file da scrivere per progetto: istruzioni e strumenti |
+| Autenticazione | [mcp-auth.middleware.ts](src/middleware/mcp-auth.middleware.ts) (`withMcpAuth`) | Risolve l'access token nell'utente (`currentUser`); il 401 indica dove sono i metadati |
+| Dati | [oauth.model.ts](src/models/oauth.model.ts) | `oauth_clients`, `oauth_requests`, `oauth_codes`, `oauth_tokens`; il job notturno toglie quelli scaduti |
+
+**Utenti.** Al primo accesso dal client MCP l'utente viene trovato per `subject` del provider, poi per email (così chi si è registrato con `/auth/register` è lo stesso utente), altrimenti creato con ruolo `user`. Solo email verificate dal provider. Ruoli e permessi sono quelli della tabella `users`: un agente non ha mai più poteri del suo utente.
+
+**Due tipi di token, mai intercambiabili.** Le rotte `/api/v1/*` usano `withAuth` con i token dell'IDP del frontend (`AUTH_*`). `/mcp` usa `withMcpAuth` con gli access token emessi da `/oauth/token` (prefisso `mat_`, opachi, in D1 solo l'hash). Un token dell'IDP su `/mcp` è un 401, e viceversa.
+
+### Aggiungere uno strumento
+
+Uno strumento è un adattatore sottile, come un router: valida gli argomenti, controlla i permessi, chiama **un service**, restituisce JSON. Niente repository, niente `fetch`.
+
+```typescript
+// src/services/mcp-tools.service.ts, nell'array TOOLS
+{
+  name: 'list_products',
+  title: 'List products',
+  description: 'Products of a category, newest first. Use it before update_product to get the ids.',
+  inputSchema: {
+    type: 'object',
+    properties: { category: { type: 'string', description: 'Category, e.g. office' }, limit: { type: 'integer', minimum: 1, maximum: 100 } },
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  args: z.object({ category: z.string().optional(), limit: z.number().int().min(1).max(100).default(20) }),
+  async run(ctx, { category, limit }) {
+    requireRole(ctx, 'admin', 'editor');
+    return { products: await productService.list(ctx.env.DB, category, limit, 0) };
+  },
+},
+```
+
+Regole:
+
+1. **Una descrizione per il modello, non per lo sviluppatore.** Dice cosa fa, quando usarlo, da quale strumento prendere gli id, cosa succede se sbaglia. Il modello sceglie gli strumenti solo da `description` e `inputSchema`.
+2. **`inputSchema` e `args` descrivono la stessa forma**: il primo è il JSON Schema mostrato al client, il secondo lo Zod che la verifica in ingresso. Argomenti non validi tornano al modello come errore leggibile.
+3. **Permessi dentro lo strumento** con `requireRole` (o un controllo di dominio nel service): `withMcpAuth` dice solo chi è l'utente.
+4. **Errori attesi = risultati.** `ToolError` e le sottoclassi di `AppError` diventano `isError: true` con il messaggio, che il modello legge e corregge. Un'eccezione qualsiasi è un bug e risale.
+5. **`annotations` oneste**: `readOnlyHint` per le letture, `destructiveHint: true` per ciò che cancella o pubblica; i client chiedono conferma all'utente in base a queste.
+6. **Risultati compatti.** Il JSON finisce nel contesto del modello: limiti e paginazione come nelle rotte, niente campi interni.
+7. **`INSTRUCTIONS`** in testa al file: poche righe sul flusso (da quale strumento partire, cosa non si può fare), inviate al client con `initialize`.
+8. Ogni strumento ha il suo test in `tests/api/v1/mcp.router.test.ts` (successo, permessi, argomenti non validi), con `tokensFor()` di [oidc-helpers.ts](tests/api/oidc-helpers.ts).
+
+### Configurare il provider di login
+
+Serve un provider OpenID Connect con discovery (`<issuer>/.well-known/openid-configuration`) e un client OIDC con redirect URI `https://<worker>/oauth/callback` (in locale `http://localhost:3000/oauth/callback`). In `wrangler.toml` vanno `OIDC_ISSUER` e `OIDC_CLIENT_ID`; il secret con `wrangler secret put OIDC_CLIENT_SECRET` (in locale in `.dev.vars`). Senza `OIDC_ISSUER` il resto dell'API funziona e `/oauth/authorize` risponde 502.
+
+- **Cloudflare Access for SaaS (consigliato, login con Google):** Zero Trust › Access › Applications › Add an application › SaaS, protocollo OIDC, redirect URL quella sopra, policy con chi può entrare (email, domini, gruppi), identity provider Google. La dashboard mostra client ID, client secret e issuer (`https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client_id>`). Chi non passa la policy non arriva mai al Worker.
+- **Google diretto:** Google Cloud › Credentials › OAuth client ID di tipo Web application con quella redirect URI; `OIDC_ISSUER = "https://accounts.google.com"`. Entra chiunque abbia un account Google: limitare con i ruoli.
+- **Auth0, Keycloak, Entra ID…:** stesso schema, è OIDC standard.
+
+### Sicurezza
+
+- **PKCE su entrambi i tratti**: il client MCP verso il Worker (S256 obbligatorio) e il Worker verso il provider, con `nonce` controllato nell'`id_token`.
+- **La richiesta resta legata al browser**: lo `state` inviato al provider è anche in un cookie `HttpOnly` su `/oauth`; callback e consenso da un altro browser vengono rifiutati.
+- **Consenso esplicito** ogni volta, anche se il provider ricorda il login: la pagina mostra nome del client, dominio di ritorno e account. Il modulo porta un token monouso; la pagina non si può incorniciare (`X-Frame-Options`, CSP).
+- **Redirect URI** solo https, http su loopback (client nativi) o schema di un'app; mai una URI non registrata riceve un redirect, nemmeno di errore.
+- **Token opachi, in D1 solo sha256.** Il refresh ruota a ogni uso; un refresh già usato che ritorna revoca tutta la sessione di quel client.
+- La registrazione dei client è aperta (lo richiede il protocollo): un client da solo non ottiene nulla senza login e consenso di un utente.
+- `/mcp` non apre stream (GET risponde 405) e non tiene sessioni: ogni chiamata ricontrolla token e permessi.
+
+### Collegare un client
+
+- **Claude (web e desktop):** Impostazioni › Connettori › Aggiungi connettore personalizzato › `https://<worker>/mcp`.
+- **Claude Code:** `claude mcp add --transport http <nome> https://<worker>/mcp`, poi `/mcp` per entrare.
+- Prova senza client: `npx @modelcontextprotocol/inspector`, trasporto Streamable HTTP.
 
 ## Logging
 
@@ -708,6 +813,8 @@ Variabili e binding sono tipizzati in `Env` ([src/core/types.ts](src/core/types.
 | `CORS_ORIGINS` | `[vars]` | Origini separate da virgola, `*` per tutte, vuoto per nessuna |
 | `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE` | `[vars]` | Verifica dei token dell'IDP |
 | `AUDIT_LOG_RETENTION_DAYS` | `[vars]` | Giorni di conservazione degli audit log (`0` = sempre) |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | `[vars]` | Provider OpenID Connect del login MCP; vuoto = login MCP spento |
+| `OIDC_CLIENT_SECRET` | `.dev.vars` / `wrangler secret put` | Secret del client OIDC |
 | `AUTH_MOCK_ENABLED` | solo `.dev.vars` | `true` abilita i token mock |
 | Segreti (API key…) | `.dev.vars` / `wrangler secret put` | Mai in `wrangler.toml` |
 
@@ -756,5 +863,13 @@ La conversione avviene quando il service fa `Schema.parse(riga)`.
 | GET | `/api/v1/auth/me` | Utente autenticato |
 | PATCH | `/api/v1/users/{id}` | Aggiorna un utente. Ruolo `admin` |
 | GET | `/api/v1/audit-logs` | Audit log in un intervallo di date, dal più recente. Ruolo `admin` |
+| GET | `/.well-known/oauth-protected-resource[/mcp]` | Metadati della risorsa MCP (RFC 9728) |
+| GET | `/.well-known/oauth-authorization-server` | Metadati dell'authorization server (RFC 8414) |
+| POST | `/oauth/register` | Registrazione dinamica di un client MCP (RFC 7591) |
+| GET | `/oauth/authorize` | Inizio dell'autorizzazione: login presso il provider OIDC |
+| GET | `/oauth/callback` | Ritorno dal provider: pagina di consenso |
+| POST | `/oauth/consent` | Decisione dell'utente: redirect al client con il codice |
+| POST | `/oauth/token` | Codice con PKCE o refresh token → access token |
+| POST | `/mcp` | Server MCP (JSON-RPC). Access token OAuth |
 
 `/audit-logs` accetta: `start_date`, `end_date` (`YYYY-MM-DD`, inclusi, UTC), `limit` (1-1000, default 100), `skip` (default 0).
