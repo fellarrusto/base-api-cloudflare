@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { UserSchema, UserCreateSchema, UserUpdateSchema } from '../../src/schemas/user.schema';
+import { UserSchema, UserUpdateSchema } from '../../src/schemas/user.schema';
 
 const BASE_USER = {
   id: '550e8400-e29b-41d4-a716-446655440000',
@@ -21,16 +21,6 @@ describe('user.schema', () => {
     it('rejects an invalid email', () => {
       const user = { ...BASE_USER, email: 'not-an-email' };
       expect(() => UserSchema.parse(user)).toThrow();
-    });
-  });
-
-  describe('UserCreateSchema', () => {
-    it('accepts a valid name', () => {
-      expect(() => UserCreateSchema.parse({ name: 'Mario' })).not.toThrow();
-    });
-
-    it('rejects an empty name', () => {
-      expect(() => UserCreateSchema.parse({ name: '' })).toThrow();
     });
   });
 

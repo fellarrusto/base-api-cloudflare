@@ -4,6 +4,8 @@ Boilerplate per API REST su **Cloudflare Workers** (Hono + Zod OpenAPI + D1 via 
 
 Questo file è la fonte delle regole sia per gli sviluppatori sia per gli agenti AI (Claude Code lo legge tramite [CLAUDE.md](CLAUDE.md)).
 
+**Progetto appena creato da questo boilerplate?** Prima di scrivere codice segui il [Setup di Cloudflare Access](#setup-di-cloudflare-access): senza, login, utenti e server MCP non funzionano. Chiedi all'utente i passi nella dashboard, fai tu quelli con `wrangler`.
+
 ## Stack
 
 | Tecnologia | Scopo |
@@ -67,7 +69,7 @@ src/
 │       ├── index.ts             # registerRoutes(): monta ogni router
 │       ├── openapi.ts           # createRouter(), errorResponses(), bearerSecurity
 │       ├── health.router.ts     # GET /health/live, GET /health/ready
-│       ├── auth.router.ts       # POST /auth/register, GET /auth/me
+│       ├── auth.router.ts       # GET /auth/me (il primo accesso crea l'utente)
 │       ├── user.router.ts       # PATCH /users/{id}
 │       ├── audit-log.router.ts  # GET /audit-logs
 │       ├── oauth.router.ts      # /.well-known/*, /oauth/*: authorization server per i client MCP
@@ -91,10 +93,10 @@ src/
 │   ├── clients.ts               # Factory dei connettori
 │   ├── auth/
 │   │   ├── base-token-verifier.ts   # Interfaccia TokenVerifier
-│   │   └── jwks-token-verifier.ts   # Verifica JWT via JWKS (Firebase, Auth0, Keycloak…)
+│   │   └── jwks-token-verifier.ts   # Verifica di un JWT con le chiavi pubbliche (JWKS)
 │   └── oidc/
 │       ├── base-oidc.client.ts      # Interfaccia OidcClient: login dei client MCP
-│       └── http-oidc.client.ts      # OpenID Connect con discovery (Cloudflare Access, Google…)
+│       └── http-oidc.client.ts      # Cloudflare Access (OIDC con discovery): login MCP e verifica dei Bearer
 ├── jobs/
 │   ├── index.ts                 # scheduled(): cron → job
 │   ├── audit-log-retention.job.ts
@@ -263,7 +265,7 @@ export const getGeocodingClient = (env: Env): GeocodingClient => new NominatimCl
 const location = await getGeocodingClient(env).geocode(input.address);
 ```
 
-L'esempio completo già presente è la verifica dei token: [jwks-token-verifier.ts](src/integrations/auth/jwks-token-verifier.ts) dietro `getTokenVerifier(env)`. Per cambiare IDP basta un'altra implementazione di `TokenVerifier`.
+L'esempio completo già presente è l'identità: [http-oidc.client.ts](src/integrations/oidc/http-oidc.client.ts) parla con Cloudflare Access e sta dietro `getTokenVerifier(env)` e `getOidcClient(env)`. Per un altro provider OpenID Connect basta cambiare la configurazione; per uno non OIDC, un'altra implementazione di `TokenVerifier` e `OidcClient`.
 
 ## Middleware
 
@@ -324,9 +326,14 @@ middleware: [withAuditLog('updateUser'), withAuth('admin')],      // almeno uno 
 
 ## Autenticazione
 
-- `POST /auth/register`: verifica il token dell'IDP ([integrazione JWKS](src/integrations/auth/jwks-token-verifier.ts), configurata da `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`) e crea l'utente con ruolo `user`.
-- Le rotte protette risolvono il token nell'utente registrato (con i ruoli salvati nel DB).
-- Il server MCP ha un'autenticazione sua, OAuth 2.1 con login presso un provider OIDC: vedi [Server MCP e OAuth](#server-mcp-e-oauth).
+L'identità è **Cloudflare Access**: un'applicazione *Access for SaaS* di tipo OIDC per progetto (vedi [Setup di Cloudflare Access](#setup-di-cloudflare-access)). Chi può entrare lo decide la policy di Access (email, domini, gruppi, Google o PIN via email); il Worker non tiene password.
+
+- **API (`/api/v1/*`, `withAuth`):** `Authorization: Bearer <id_token>` emesso da Access al frontend. Il Worker lo verifica con le chiavi pubbliche di Access (issuer `OIDC_ISSUER`, audience `OIDC_CLIENT_ID`, firma, scadenza; email verificata).
+- **Primo accesso = registrazione:** il primo token valido crea l'utente con ruolo `user` (subject e email da Access, nome da `name` o l'email). Non c'è un endpoint di registrazione: chi è passato dalla policy di Access è ammesso. I ruoli si cambiano con `PATCH /users/{id}`.
+- **Server MCP (`/mcp`, `withMcpAuth`):** OAuth 2.1 del Worker, con login presso la stessa applicazione Access: vedi [Server MCP e OAuth](#server-mcp-e-oauth).
+- Lo stesso utente (stesso `subject`, o stessa email) è uno solo, dal frontend o da un client MCP.
+
+**Il frontend** fa login con Access come con qualsiasi provider OpenID Connect, flusso *authorization code* con PKCE, per esempio con `oidc-client-ts`: `authority` = `OIDC_ISSUER`, `client_id` = `OIDC_CLIENT_ID`, `redirect_uri` = una pagina del frontend registrata fra le Redirect URL dell'applicazione Access, `scope` = `openid email profile`. Poi manda `user.id_token` come Bearer e lo rinnova quando scade. Niente SDK di Firebase.
 
 ### Token mock (test locali)
 
@@ -338,7 +345,7 @@ Con `AUTH_MOCK_ENABLED=true` l'API accetta anche token finti, per provare le rot
 | `mock:alice:admin` | `alice` | `admin` |
 | `mock:bob:admin,editor` | `bob` | `admin`, `editor` |
 
-Un token mock restituisce un utente sintetico con quei ruoli, senza leggere il DB; su `/auth/register` crea un utente con subject `<id>` ed email `<id>@mock.local`. Si abilita solo in `.dev.vars` (e nei test): **mai** in `wrangler.toml` né in produzione. Ogni uso scrive un warning nei log.
+Un token mock restituisce un utente sintetico con quei ruoli (subject `<id>`, email `<id>@mock.local`), senza leggere né scrivere il DB. Si abilita solo in `.dev.vars` (e nei test): **mai** in `wrangler.toml` né in produzione. Ogni uso scrive un warning nei log. Nei test un utente vero nel DB si crea con `signInToApi()` di [oidc-helpers.ts](tests/api/oidc-helpers.ts), che firma un `id_token` come farebbe Access.
 
 ```bash
 curl -H "Authorization: Bearer mock:bob:admin" \
@@ -347,7 +354,7 @@ curl -H "Authorization: Bearer mock:bob:admin" \
 
 ## Server MCP e OAuth
 
-Il Worker è anche un **server MCP** (Model Context Protocol): Claude, ChatGPT, Cursor e gli altri client MCP si collegano a `https://<worker>/mcp`, l'utente entra con il provider di identità e approva il client, poi l'agente usa gli **strumenti** del progetto a nome di quell'utente e con i suoi ruoli. È lo stesso schema di Kris Agent, generalizzato: protocollo e OAuth sono pronti, un progetto scrive solo i suoi strumenti.
+Il Worker è anche un **server MCP** (Model Context Protocol): Claude, ChatGPT, Cursor e gli altri client MCP si collegano a `https://<worker>/mcp`, l'utente entra con Cloudflare Access e approva il client, poi l'agente usa gli **strumenti** del progetto a nome di quell'utente e con i suoi ruoli. È lo stesso schema di Kris Agent, generalizzato: protocollo e OAuth sono pronti, un progetto scrive solo i suoi strumenti.
 
 ### Come funziona
 
@@ -355,7 +362,7 @@ Il Worker è anche un **server MCP** (Model Context Protocol): Claude, ChatGPT, 
 client MCP ──POST /mcp (senza token)──▶ 401 + WWW-Authenticate: resource_metadata=…
            ──GET /.well-known/oauth-protected-resource/mcp, /.well-known/oauth-authorization-server
            ──POST /oauth/register (registrazione dinamica, RFC 7591)
-browser    ──GET /oauth/authorize ──▶ provider OIDC (login Google, Access…) ──▶ GET /oauth/callback
+browser    ──GET /oauth/authorize ──▶ Cloudflare Access (Google, PIN…) ──▶ GET /oauth/callback
            ──pagina di consenso del Worker ──POST /oauth/consent──▶ redirect_uri del client ?code=…
 client MCP ──POST /oauth/token (code + PKCE) ──▶ access token 1 h, refresh 30 giorni ruotato
            ──POST /mcp (Bearer mat_…) ──▶ tools/list, tools/call
@@ -364,15 +371,15 @@ client MCP ──POST /oauth/token (code + PKCE) ──▶ access token 1 h, ref
 | Pezzo | File | Cosa fa |
 |-------|------|---------|
 | Authorization server | [oauth.service.ts](src/services/oauth.service.ts), [oauth.router.ts](src/api/v1/oauth.router.ts) | OAuth 2.1: metadati (RFC 8414, RFC 9728), registrazione dinamica, codice con PKCE S256, refresh ruotati, pagina di consenso |
-| Login | [integrations/oidc/](src/integrations/oidc/), `getOidcClient` | Qualsiasi provider OpenID Connect con discovery: il Worker non tiene password |
+| Login | [integrations/oidc/](src/integrations/oidc/), `getOidcClient` | Cloudflare Access come provider OpenID Connect (va bene qualsiasi provider con discovery): il Worker non tiene password |
 | Protocollo | [mcp.service.ts](src/services/mcp.service.ts), [mcp.router.ts](src/api/v1/mcp.router.ts) | JSON-RPC su Streamable HTTP senza sessioni: `initialize`, `ping`, `tools/list`, `tools/call`. Non va toccato |
 | Strumenti | [mcp-tools.service.ts](src/services/mcp-tools.service.ts) | L'unico file da scrivere per progetto: istruzioni e strumenti |
 | Autenticazione | [mcp-auth.middleware.ts](src/middleware/mcp-auth.middleware.ts) (`withMcpAuth`) | Risolve l'access token nell'utente (`currentUser`); il 401 indica dove sono i metadati |
 | Dati | [oauth.model.ts](src/models/oauth.model.ts) | `oauth_clients`, `oauth_requests`, `oauth_codes`, `oauth_tokens`; il job notturno toglie quelli scaduti |
 
-**Utenti.** Al primo accesso dal client MCP l'utente viene trovato per `subject` del provider, poi per email (così chi si è registrato con `/auth/register` è lo stesso utente), altrimenti creato con ruolo `user`. Solo email verificate dal provider. Ruoli e permessi sono quelli della tabella `users`: un agente non ha mai più poteri del suo utente.
+**Utenti.** Al primo accesso dal client MCP l'utente viene trovato per `subject` di Access, poi per email, altrimenti creato con ruolo `user`: è lo stesso utente del frontend. Solo email verificate dal provider. Ruoli e permessi sono quelli della tabella `users`: un agente non ha mai più poteri del suo utente.
 
-**Due tipi di token, mai intercambiabili.** Le rotte `/api/v1/*` usano `withAuth` con i token dell'IDP del frontend (`AUTH_*`). `/mcp` usa `withMcpAuth` con gli access token emessi da `/oauth/token` (prefisso `mat_`, opachi, in D1 solo l'hash). Un token dell'IDP su `/mcp` è un 401, e viceversa.
+**Due tipi di token, mai intercambiabili.** Le rotte `/api/v1/*` usano `withAuth` con gli `id_token` di Access del frontend. `/mcp` usa `withMcpAuth` con gli access token emessi da `/oauth/token` (prefisso `mat_`, opachi, in D1 solo l'hash). Un token di Access su `/mcp` è un 401, e viceversa.
 
 ### Aggiungere uno strumento
 
@@ -409,13 +416,9 @@ Regole:
 7. **`INSTRUCTIONS`** in testa al file: poche righe sul flusso (da quale strumento partire, cosa non si può fare), inviate al client con `initialize`.
 8. Ogni strumento ha il suo test in `tests/api/v1/mcp.router.test.ts` (successo, permessi, argomenti non validi), con `tokensFor()` di [oidc-helpers.ts](tests/api/oidc-helpers.ts).
 
-### Configurare il provider di login
+### Configurazione
 
-Serve un provider OpenID Connect con discovery (`<issuer>/.well-known/openid-configuration`) e un client OIDC con redirect URI `https://<worker>/oauth/callback` (in locale `http://localhost:3000/oauth/callback`). In `wrangler.toml` vanno `OIDC_ISSUER` e `OIDC_CLIENT_ID`; il secret con `wrangler secret put OIDC_CLIENT_SECRET` (in locale in `.dev.vars`). Senza `OIDC_ISSUER` il resto dell'API funziona e `/oauth/authorize` risponde 502.
-
-- **Cloudflare Access for SaaS (consigliato, login con Google):** Zero Trust › Access › Applications › Add an application › SaaS, protocollo OIDC, redirect URL quella sopra, policy con chi può entrare (email, domini, gruppi), identity provider Google. La dashboard mostra client ID, client secret e issuer (`https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client_id>`). Chi non passa la policy non arriva mai al Worker.
-- **Google diretto:** Google Cloud › Credentials › OAuth client ID di tipo Web application con quella redirect URI; `OIDC_ISSUER = "https://accounts.google.com"`. Entra chiunque abbia un account Google: limitare con i ruoli.
-- **Auth0, Keycloak, Entra ID…:** stesso schema, è OIDC standard.
+È la stessa applicazione Access dell'API: [Setup di Cloudflare Access](#setup-di-cloudflare-access), con fra le Redirect URL `https://<worker>/oauth/callback` (e `http://localhost:3000/oauth/callback` per lo sviluppo). Il login MCP usa anche il secret `OIDC_CLIENT_SECRET`; senza, il resto dell'API funziona e `/oauth/authorize` risponde 502.
 
 ### Sicurezza
 
@@ -432,6 +435,36 @@ Serve un provider OpenID Connect con discovery (`<issuer>/.well-known/openid-con
 - **Claude (web e desktop):** Impostazioni › Connettori › Aggiungi connettore personalizzato › `https://<worker>/mcp`.
 - **Claude Code:** `claude mcp add --transport http <nome> https://<worker>/mcp`, poi `/mcp` per entrare.
 - Prova senza client: `npx @modelcontextprotocol/inspector`, trasporto Streamable HTTP.
+
+## Setup di Cloudflare Access
+
+Da fare **una volta per progetto**, appena nato da questo boilerplate, e per ogni ambiente (staging, produzione) con una sua applicazione. **Istruzioni per l'agente:** quello che si fa con `wrangler` lo fai tu; i passi nella dashboard Zero Trust (team, identity provider, applicazione) non hanno un comando `wrangler`: chiedi all'utente di farli, uno alla volta, con i valori esatti di questa guida, e fatti dare i risultati. I secret non passano dalla chat: l'utente li scrive lui con `wrangler secret put` e in `.dev.vars`.
+
+**0. Controlli (agente).** `npx wrangler whoami`: se non è autenticato, chiedi all'utente `npx wrangler login`. Chiedi l'indirizzo pubblico del Worker (`https://<nome>.<account>.workers.dev` o un dominio suo) e l'indirizzo del frontend, se c'è.
+
+**1. Team Zero Trust (utente, una volta per account).** dash.cloudflare.com › Zero Trust. Al primo ingresso si sceglie il *team name* (diventa `https://<team>.cloudflareaccess.com`) e il piano: il Free basta fino a 50 utenti. Fatti dire il team name.
+
+**2. Identity provider (utente, una volta per team).** Zero Trust › Integrations › Identity providers › Add new identity provider:
+- **Google:** in Google Cloud Console un progetto › APIs & Services › Credentials › Configure Consent Screen (Audience *External*) › Create OAuth client, tipo *Web application*, Authorized JavaScript origins `https://<team>.cloudflareaccess.com`, Authorized redirect URIs `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`. Client ID e secret vanno in Cloudflare (Client ID nel campo *App ID*).
+- **One-time PIN:** codice via email, senza Google; non è attivo di default, si aggiunge dallo stesso menu. Comodo per partire o per utenti senza Google.
+
+**3. Applicazione del progetto (utente).** Zero Trust › Access controls › Applications › Create new application › SaaS application › nome del progetto › **OIDC** › Add application:
+- **Scopes:** `openid`, `email`, `profile`.
+- **Redirect URLs:** `https://<worker>/oauth/callback` (login MCP), `http://localhost:3000/oauth/callback` (sviluppo), e la pagina di ritorno del frontend. Se la dashboard accetta una sola URL, crea un'applicazione per ambiente.
+- **Proof Key for Code Exchange (PKCE):** attivo (serve al frontend).
+- **Advanced settings › Refresh token lifetime:** per esempio 30 giorni, se il frontend deve restare connesso.
+- **Policy:** *Allow* per chi deve entrare (email, dominio aziendale, gruppi); identity provider quelli del passo 2. Chi non passa la policy non arriva mai al Worker.
+- Dopo il salvataggio la dashboard mostra **Client ID**, **Client secret** e **Issuer** (`https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client_id>`). Fatti dare Client ID e Issuer, non il secret.
+
+**4. Configurazione del Worker (agente).** In `wrangler.toml` (`[vars]`, e nelle sezioni `[env.*]` per gli altri ambienti): `OIDC_ISSUER` e `OIDC_CLIENT_ID`. Controlla l'issuer: `curl <OIDC_ISSUER>/.well-known/openid-configuration` deve rispondere con `issuer` uguale e i campi `authorization_endpoint`, `token_endpoint`, `jwks_uri`.
+
+**5. Secret (utente).** `npx wrangler secret put OIDC_CLIENT_SECRET` (per ambiente: `--env <nome>`), e in locale `OIDC_CLIENT_SECRET=` in `.dev.vars`. Serve solo al login MCP.
+
+**6. Verifica (agente, poi utente).** `npm run dev`, poi chiedi all'utente `claude mcp add --transport http <progetto>-dev http://localhost:3000/mcp` e `/mcp` in Claude Code: deve aprirsi il login di Access, poi la pagina di consenso del Worker; `whoami` risponde con la sua email. Dopo il deploy, stessa prova sull'indirizzo pubblico. Il primo utente si fa admin con `PATCH /api/v1/users/{id}` (token mock in locale) o da D1.
+
+**7. Frontend (al primo collegamento).** Configura il client OIDC come in [Autenticazione](#autenticazione). Due comportamenti di Access non documentati, da verificare la prima volta e annotare nel progetto: se il browser può chiamare direttamente il token endpoint (CORS) con PKCE e senza secret; se no, il frontend fa il login attraverso il Worker. Senza frontend (solo MCP) il passo non serve.
+
+Con `AUTH_MOCK_ENABLED=true` in `.dev.vars` l'API si prova anche senza Access (token mock); il login MCP no, serve l'applicazione Access.
 
 ## Logging
 
@@ -811,10 +844,9 @@ Variabili e binding sono tipizzati in `Env` ([src/core/types.ts](src/core/types.
 | `API_VERSION`, `API_TITLE` | `[vars]` | Info della spec OpenAPI |
 | `SWAGGER_ENABLED` | `[vars]` | `true` espone `/docs` |
 | `CORS_ORIGINS` | `[vars]` | Origini separate da virgola, `*` per tutte, vuoto per nessuna |
-| `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE` | `[vars]` | Verifica dei token dell'IDP |
 | `AUDIT_LOG_RETENTION_DAYS` | `[vars]` | Giorni di conservazione degli audit log (`0` = sempre) |
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | `[vars]` | Provider OpenID Connect del login MCP; vuoto = login MCP spento |
-| `OIDC_CLIENT_SECRET` | `.dev.vars` / `wrangler secret put` | Secret del client OIDC |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | `[vars]` | Applicazione Cloudflare Access (OIDC): verifica dei Bearer dell'API e login MCP |
+| `OIDC_CLIENT_SECRET` | `.dev.vars` / `wrangler secret put` | Secret dell'applicazione Access, solo per il login MCP |
 | `AUTH_MOCK_ENABLED` | solo `.dev.vars` | `true` abilita i token mock |
 | Segreti (API key…) | `.dev.vars` / `wrangler secret put` | Mai in `wrangler.toml` |
 
@@ -859,15 +891,14 @@ La conversione avviene quando il service fa `Schema.parse(riga)`.
 |--------|----------|-------------|
 | GET | `/api/v1/health/live` | Liveness: 200 finché il Worker gira |
 | GET | `/api/v1/health/ready` | Readiness: 200 se D1 risponde, 503 altrimenti |
-| POST | `/api/v1/auth/register` | Registra l'utente del token IDP (ruolo `user`) |
-| GET | `/api/v1/auth/me` | Utente autenticato |
+| GET | `/api/v1/auth/me` | Utente autenticato; il primo accesso lo crea (ruolo `user`) |
 | PATCH | `/api/v1/users/{id}` | Aggiorna un utente. Ruolo `admin` |
 | GET | `/api/v1/audit-logs` | Audit log in un intervallo di date, dal più recente. Ruolo `admin` |
 | GET | `/.well-known/oauth-protected-resource[/mcp]` | Metadati della risorsa MCP (RFC 9728) |
 | GET | `/.well-known/oauth-authorization-server` | Metadati dell'authorization server (RFC 8414) |
 | POST | `/oauth/register` | Registrazione dinamica di un client MCP (RFC 7591) |
-| GET | `/oauth/authorize` | Inizio dell'autorizzazione: login presso il provider OIDC |
-| GET | `/oauth/callback` | Ritorno dal provider: pagina di consenso |
+| GET | `/oauth/authorize` | Inizio dell'autorizzazione: login con Cloudflare Access |
+| GET | `/oauth/callback` | Ritorno da Access: pagina di consenso |
 | POST | `/oauth/consent` | Decisione dell'utente: redirect al client con il codice |
 | POST | `/oauth/token` | Codice con PKCE o refresh token → access token |
 | POST | `/mcp` | Server MCP (JSON-RPC). Access token OAuth |

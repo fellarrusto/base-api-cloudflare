@@ -20,7 +20,6 @@ describe('app', () => {
       '/.well-known/oauth-protected-resource/mcp',
       '/api/v1/audit-logs',
       '/api/v1/auth/me',
-      '/api/v1/auth/register',
       '/api/v1/health/live',
       '/api/v1/health/ready',
       '/api/v1/users/{id}',

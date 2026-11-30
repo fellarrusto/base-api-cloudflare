@@ -27,11 +27,8 @@ API_TITLE = "My API"
 SWAGGER_ENABLED = "true"
 CORS_ORIGINS = "https://myapp.com"
 AUDIT_LOG_RETENTION_DAYS = "90"
-AUTH_JWKS_URL = "..."
-AUTH_ISSUER = "..."
-AUTH_AUDIENCE = "..."
-OIDC_ISSUER = ""          # login del server MCP, vedi "Server MCP" più sotto; vuoto = spento
-OIDC_CLIENT_ID = ""
+OIDC_ISSUER = "https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client_id>"
+OIDC_CLIENT_ID = "<client_id>"   # applicazione Cloudflare Access del progetto, vedi il passo 5
 
 [[d1_databases]]
 binding = "DB"
@@ -66,7 +63,11 @@ wrangler d1 migrations apply my-db --local
 wrangler d1 migrations apply my-db
 ```
 
-### 5. Configura i Secret
+### 5. Configura Cloudflare Access
+
+Login e utenti passano da Cloudflare Access (login con Google o PIN via email, policy su chi entra): un'applicazione *Access for SaaS* di tipo OIDC per progetto. I passi, nell'ordine, sono nella sezione "Setup di Cloudflare Access" di [AGENTS.md](AGENTS.md): un agente li segue da solo per la parte `wrangler` e chiede a te quelli della dashboard Zero Trust.
+
+### 6. Configura i Secret
 
 I secret **non** vanno in `wrangler.toml` (è pubblico su git). Usa `.dev.vars` per locale e `wrangler secret put` per production.
 
@@ -74,10 +75,11 @@ I secret **non** vanno in `wrangler.toml` (è pubblico su git). Usa `.dev.vars` 
 ```bash
 cp .dev.vars.example .dev.vars
 ```
-`AUTH_MOCK_ENABLED=true` abilita i token `mock:<utente>:<ruoli>` per provare le rotte protette senza IDP: solo in locale.
+`AUTH_MOCK_ENABLED=true` abilita i token `mock:<utente>:<ruoli>` per provare le rotte protette senza Access: solo in locale. `OIDC_CLIENT_SECRET` è il secret dell'applicazione Access, per il login del server MCP.
 
 **Production**:
 ```bash
+wrangler secret put OIDC_CLIENT_SECRET
 wrangler secret put MY_SECRET
 # ti chiede il valore interattivamente
 ```
@@ -90,7 +92,7 @@ export type Env = {
 };
 ```
 
-### 6. Sviluppo Locale
+### 7. Sviluppo Locale
 
 ```bash
 npm install
@@ -102,18 +104,11 @@ npm test            # test di architettura + endpoint su D1 locale
 npm run typecheck
 ```
 
-### 7. Server MCP (opzionale)
+### 8. Server MCP
 
-Il Worker espone un server MCP su `/mcp`, con OAuth per Claude e gli altri client. Per accenderlo crea un client OpenID Connect (Cloudflare Access for SaaS con login Google, oppure Google o Auth0) con redirect URI `https://<worker>/oauth/callback`, poi:
+Il Worker espone un server MCP su `/mcp`, con OAuth per Claude e gli altri client e login con la stessa applicazione Access (Redirect URL `https://<worker>/oauth/callback`). Gli strumenti del progetto si scrivono in `src/services/mcp-tools.service.ts`; regole e sicurezza nella sezione "Server MCP e OAuth" di [AGENTS.md](AGENTS.md).
 
-```bash
-# wrangler.toml: OIDC_ISSUER e OIDC_CLIENT_ID
-wrangler secret put OIDC_CLIENT_SECRET
-```
-
-Gli strumenti del progetto si scrivono in `src/services/mcp-tools.service.ts`. Passi del provider, regole degli strumenti e sicurezza: sezione "Server MCP e OAuth" di [AGENTS.md](AGENTS.md).
-
-### 8. Deploy
+### 9. Deploy
 
 Il deploy del Worker viene eseguito dalla Cloudflare UI. Assicurati che:
 - Le migrazioni production siano applicate (`wrangler d1 migrations apply my-db`)
@@ -125,9 +120,10 @@ Il deploy del Worker viene eseguito dalla Cloudflare UI. Assicurati che:
 
 - **Architettura a layer** Router → Service → Repository → D1, con Schemas (contratto API) separati dai Models (tabelle Drizzle)
 - **Repository per entità** su Drizzle ORM, migrazioni generate con Drizzle Kit
-- **Integrations** per i servizi esterni: connettori dietro interfacce e factory (incluso il verificatore JWT via JWKS)
+- **Integrations** per i servizi esterni: connettori dietro interfacce e factory (incluso il client OpenID Connect di Cloudflare Access)
+- **Autenticazione con Cloudflare Access**: login Google o PIN via email, policy su chi entra, utente creato al primo accesso, ruoli nel DB
 - **Middleware per rotta**: audit log non bloccante, autenticazione con ruoli (e token mock per i test), errori di dominio con risposte uniformi
-- **Server MCP** su `/mcp` con authorization server OAuth 2.1 (registrazione dinamica, PKCE, refresh ruotati) e login presso un provider OpenID Connect come Cloudflare Access o Google: un progetto scrive solo i suoi strumenti
+- **Server MCP** su `/mcp` con authorization server OAuth 2.1 (registrazione dinamica, PKCE, refresh ruotati) e login con Cloudflare Access: un progetto scrive solo i suoi strumenti
 - **Job schedulati** con Cron Trigger (retention degli audit log e dei token OAuth)
 - **Health probe** `/health/live` e `/health/ready`
 - **Test** degli endpoint nel runtime Workers su D1 locale, più test di architettura che fanno rispettare i confini tra layer

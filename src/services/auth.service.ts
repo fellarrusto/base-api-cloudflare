@@ -1,8 +1,8 @@
-import { InvalidInputError, UnauthorizedError } from '../core/exceptions';
+import { UnauthorizedError } from '../core/exceptions';
 import { logger } from '../core/logger';
 import { Env } from '../core/types';
 import { getTokenVerifier } from '../integrations/clients';
-import { User, UserCreateInput } from '../schemas/user.schema';
+import { User } from '../schemas/user.schema';
 import * as userService from './user.service';
 
 const MOCK_TOKEN_PREFIX = 'mock:';
@@ -14,43 +14,28 @@ export interface Identity {
 }
 
 /**
- * Resolve the registered user behind a bearer token.
+ * Resolve the user behind a bearer token: an id_token of the identity
+ * provider (Cloudflare Access). Who may sign in is decided by the provider's
+ * policy, so the first sign-in creates the user with the "user" role; roles
+ * are then managed with PATCH /users/{id}.
  *
  * With AUTH_MOCK_ENABLED=true, "mock:<user_id>:<role1>,<role2>" tokens return a
  * synthetic user with those roles, without touching the database.
  *
- * @throws UnauthorizedError invalid token or user not registered
+ * @throws UnauthorizedError invalid token, no email or an email the provider did not verify
  */
 export async function authenticate(env: Env, token: string): Promise<User> {
   if (isMockToken(env, token)) {
     return mockUser(token);
   }
-  const identity = await verifyIdentity(env, token);
-  const user = await userService.getBySubject(env.DB, identity.subject);
-  if (!user) throw new UnauthorizedError('User not registered');
-  return user;
-}
-
-/**
- * Register the caller of an identity provider token as a new user.
- *
- * @throws UnauthorizedError invalid token
- * @throws InvalidInputError the token has no email claim
- * @throws ConflictError already registered
- */
-export async function register(env: Env, token: string, input: UserCreateInput): Promise<User> {
-  const identity = await verifyIdentity(env, token);
-  return await userService.register(env.DB, identity, input);
-}
-
-async function verifyIdentity(env: Env, token: string): Promise<Identity> {
-  if (isMockToken(env, token)) {
-    const { userId } = parseMockToken(token);
-    return { subject: userId, email: `${userId}@mock.local` };
+  const claims = await getTokenVerifier(env).verify(token);
+  if (!claims.email) throw new UnauthorizedError('The token has no email claim');
+  // Cloudflare Access only hands out verified emails and may omit the claim
+  if (claims.email_verified === false || claims.email_verified === 'false') {
+    throw new UnauthorizedError('The identity provider has not verified this email');
   }
-  const payload = await getTokenVerifier(env).verify(token);
-  if (!payload.email) throw new InvalidInputError('The token has no email claim');
-  return { subject: payload.sub, email: payload.email };
+  const name = typeof claims.name === 'string' && claims.name ? claims.name : claims.email;
+  return await userService.findOrCreateForSignIn(env.DB, { subject: claims.sub, email: claims.email }, name);
 }
 
 function isMockToken(env: Env, token: string): boolean {

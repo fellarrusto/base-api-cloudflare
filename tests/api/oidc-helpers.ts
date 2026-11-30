@@ -61,6 +61,18 @@ async function tokenEndpoint(form: URLSearchParams): Promise<Response> {
   return Response.json({ id_token: await idToken({ ...pending.identity, nonce: pending.nonce }), token_type: 'Bearer' });
 }
 
+/** An id_token of the provider for `identity`, as the frontend would send it to the API. */
+export async function apiToken(identity: ProviderIdentity): Promise<Record<string, string>> {
+  return { Authorization: `Bearer ${await idToken({ ...identity })}` };
+}
+
+/** Sign `identity` in to the API (GET /auth/me): the first time creates the user. */
+export async function signInToApi(identity: ProviderIdentity = someone()): Promise<{ id: string; email: string; name: string; roles: string[] }> {
+  const response = await call('/api/v1/auth/me', { headers: await apiToken(identity) });
+  expect(response.status).toBe(200);
+  return await response.json();
+}
+
 async function idToken(claims: Record<string, unknown>): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: unknown) => toBase64Url(new TextEncoder().encode(JSON.stringify(value)));
@@ -134,7 +146,7 @@ export async function authorizationCode(identity: ProviderIdentity, clientId: st
   return new URL(consent.headers.get('Location') ?? '').searchParams.get('code') ?? '';
 }
 
-/** Sign `identity` in through the whole flow: register, sign in, consent, exchange. */
+/** Sign `identity` in to MCP through the whole flow: client registration, sign-in, consent, exchange. */
 export async function tokensFor(identity: ProviderIdentity = someone()): Promise<{ access_token: string; refresh_token: string; client_id: string }> {
   const client = await registerClient();
   const { verifier, challenge } = await pkce();

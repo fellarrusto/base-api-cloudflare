@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { auth, call } from '../helpers';
+import { call } from '../helpers';
 import {
   REDIRECT,
   authorizationCode,
@@ -10,6 +10,7 @@ import {
   pkce,
   providerCallback,
   registerClient,
+  signInToApi,
   someone,
   startSignIn,
   tokensFor,
@@ -264,7 +265,7 @@ describe('oauth router', () => {
     expect((await response.json<{ error: string }>()).error).toBe('unsupported_grant_type');
   });
 
-  it('token: the same provider identity signs in as the same user, and an email registered elsewhere is linked', async () => {
+  it('token: the same provider identity signs in as the same user, and the API user with that email is linked', async () => {
     const identity = someone();
     const whoami = async (accessToken: string) => {
       const response = await call('/mcp', { method: 'POST', ...jsonBody({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'whoami' } }, { Authorization: `Bearer ${accessToken}` }) });
@@ -275,8 +276,8 @@ describe('oauth router', () => {
     const again = await whoami((await tokensFor(identity)).access_token);
     expect(again.id).toBe(first.id);
 
-    // Registered through the API's own provider (mock token), then signed in to MCP with the same email
-    const registered = await (await call('/api/v1/auth/register', { method: 'POST', ...jsonBody({ name: 'Anna' }, auth('anna-subject')) })).json<{ id: string; email: string }>();
+    // Signed in to the API first, then to MCP with the same email and another subject
+    const registered = await signInToApi(someone());
     const linked = await whoami((await tokensFor(someone({ email: registered.email }))).access_token);
     expect(linked.id).toBe(registered.id);
   });

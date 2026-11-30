@@ -1,4 +1,4 @@
-// Verifica JWT generica via JWKS — funziona con qualsiasi IDP (Firebase, Auth0, Keycloak, Cognito...)
+// Verifica JWT generica via JWKS — funziona con qualsiasi IDP (Cloudflare Access, Google, Auth0, Keycloak...)
 import { ExternalServiceError, UnauthorizedError } from '../../core/exceptions';
 import { TokenPayload, TokenVerifier } from './base-token-verifier';
 

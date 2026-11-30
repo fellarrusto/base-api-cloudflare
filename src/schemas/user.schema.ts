@@ -13,12 +13,6 @@ export const UserSchema = z.object({
 
 export type User = z.infer<typeof UserSchema>;
 
-export const UserCreateSchema = z.object({
-  name: z.string().min(1).openapi({ example: 'Mario Rossi' }),
-});
-
-export type UserCreateInput = z.infer<typeof UserCreateSchema>;
-
 export const UserUpdateSchema = z.object({
   email: z.string().email().optional(),
   name: z.string().min(1).optional(),

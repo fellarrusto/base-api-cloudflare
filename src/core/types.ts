@@ -8,15 +8,13 @@ export type Env = {
   SWAGGER_ENABLED: string;
   // Comma-separated browser origins allowed to call the API; empty = CORS disabled, "*" = any origin
   CORS_ORIGINS: string;
-  AUTH_JWKS_URL: string;
-  AUTH_ISSUER: string;
-  AUTH_AUDIENCE: string;
   // "true" accepts "mock:<user_id>:<role1>,<role2>" bearer tokens. Local testing only (.dev.vars)
   AUTH_MOCK_ENABLED?: string;
   // Days audit logs are kept, deleted by the daily cron; "0" = keep forever
   AUDIT_LOG_RETENTION_DAYS: string;
-  // OpenID Connect provider that signs users in for the MCP clients (Cloudflare Access for SaaS, Google, Auth0…).
-  // OIDC_ISSUER: its issuer, discovery at <issuer>/.well-known/openid-configuration. Empty = MCP sign-in disabled
+  // OpenID Connect provider that signs every user in: Cloudflare Access for SaaS (see "Setup di Cloudflare
+  // Access" in AGENTS.md). OIDC_ISSUER: discovery at <issuer>/.well-known/openid-configuration.
+  // The API accepts its id_tokens issued to OIDC_CLIENT_ID; the MCP sign-in also needs the secret
   OIDC_ISSUER: string;
   OIDC_CLIENT_ID: string;
   OIDC_CLIENT_SECRET: string;
