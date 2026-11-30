@@ -44,3 +44,19 @@ export class ExternalServiceError extends AppError {
 export class ServiceUnavailableError extends AppError {
   override name = 'ServiceUnavailableError';
 }
+
+/**
+ * An OAuth protocol error (RFC 6749 §5.2): answered as { error, error_description }
+ * with `code` as the error, not with the usual error body. 400, or 401 for invalid_client.
+ */
+export class OAuthError extends AppError {
+  override name = 'OAuthError';
+
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: 400 | 401 = 400,
+  ) {
+    super(message);
+  }
+}

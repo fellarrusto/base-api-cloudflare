@@ -1,12 +1,13 @@
 import { configureLogger, logger } from '../core/logger';
 import { Env } from '../core/types';
 import { auditLogRetentionJob } from './audit-log-retention.job';
+import { oauthRetentionJob } from './oauth-retention.job';
 
 type Job = (env: Env) => Promise<void>;
 
 // Jobs run by the Cron Triggers in wrangler.toml ([triggers] crons). Like routers, they only call services.
 const JOBS: Record<string, Job[]> = {
-  '0 3 * * *': [auditLogRetentionJob],
+  '0 3 * * *': [auditLogRetentionJob, oauthRetentionJob],
 };
 
 export async function scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

@@ -1,16 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { auth, call, jsonBody, uniqueId } from '../helpers';
+import { installProvider, signInToApi, someone } from '../oidc-helpers';
 
 const URL = '/api/v1/users';
 const ADMIN = auth('admin-user', 'admin');
 
+beforeAll(installProvider);
+afterAll(() => vi.restoreAllMocks());
+
+/** A user in the database: signed in once with the identity provider. */
 async function registerUser(): Promise<{ id: string; name: string; email: string }> {
-  const response = await call('/api/v1/auth/register', {
-    method: 'POST',
-    ...jsonBody({ name: 'Mario' }, auth(uniqueId())),
-  });
-  expect(response.status).toBe(201);
-  return await response.json();
+  return await signInToApi(someone({ name: 'Mario' }));
 }
 
 describe('user router', () => {

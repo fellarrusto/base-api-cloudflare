@@ -3,5 +3,8 @@
 
 EXAMPLE_SECRET=change-me
 
+# Client secret of the Cloudflare Access for SaaS application (OIDC_ISSUER, OIDC_CLIENT_ID in wrangler.toml)
+OIDC_CLIENT_SECRET=
+
 # Accept "mock:<user_id>:<role1>,<role2>" bearer tokens. Local testing only, never in production
 AUTH_MOCK_ENABLED=true

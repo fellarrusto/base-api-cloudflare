@@ -27,6 +27,10 @@ export default defineConfig(async () => {
                   AUTH_MOCK_ENABLED: 'true',
                   CORS_ORIGINS: '',
                   EXAMPLE_SECRET: 'test-secret',
+                  // A fake provider: tests/api/oidc-helpers.ts answers its discovery, token and JWKS requests
+                  OIDC_ISSUER: 'https://idp.test',
+                  OIDC_CLIENT_ID: 'mcp-test',
+                  OIDC_CLIENT_SECRET: 'idp-secret',
                 },
               },
             }),

@@ -15,14 +15,24 @@ describe('app', () => {
     expect(response.status).toBe(200);
     const spec = await response.json<{ paths: Record<string, Record<string, { security?: unknown }>> }>();
     expect(Object.keys(spec.paths).sort()).toEqual([
+      '/.well-known/oauth-authorization-server',
+      '/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-protected-resource/mcp',
       '/api/v1/audit-logs',
       '/api/v1/auth/me',
-      '/api/v1/auth/register',
       '/api/v1/health/live',
       '/api/v1/health/ready',
       '/api/v1/users/{id}',
+      '/mcp',
+      '/oauth/authorize',
+      '/oauth/callback',
+      '/oauth/consent',
+      '/oauth/register',
+      '/oauth/token',
     ]);
     expect(spec.paths['/api/v1/audit-logs'].get.security).toEqual([{ Bearer: [] }]);
+    expect(spec.paths['/mcp'].post.security).toEqual([{ Bearer: [] }]);
+    expect(spec.paths['/oauth/token'].post.security).toBeUndefined();
     expect(spec.paths['/api/v1/health/live'].get.security).toBeUndefined();
   });
 

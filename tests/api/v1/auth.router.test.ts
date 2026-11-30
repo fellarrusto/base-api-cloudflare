@@ -1,61 +1,51 @@
-import { describe, expect, it } from 'vitest';
-import { auth, call, jsonBody, uniqueId } from '../helpers';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { auth, call } from '../helpers';
+import { apiToken, installProvider, someone } from '../oidc-helpers';
 
 const URL = '/api/v1/auth';
 
+beforeAll(installProvider);
+afterAll(() => vi.restoreAllMocks());
+
 describe('auth router', () => {
-  it('register creates the user with the default role', async () => {
-    const userId = uniqueId();
+  it('me creates the user at the first sign-in with the provider, then finds the same one', async () => {
+    const identity = someone({ name: 'Mario Rossi' });
 
-    const response = await call(`${URL}/register`, { method: 'POST', ...jsonBody({ name: 'Mario' }, auth(userId)) });
+    const first = await call(`${URL}/me`, { headers: await apiToken(identity) });
+    const again = await call(`${URL}/me`, { headers: await apiToken(identity) });
 
-    expect(response.status).toBe(201);
-    const user = await response.json<Record<string, unknown>>();
-    expect(user.subject).toBe(userId);
-    expect(user.name).toBe('Mario');
-    expect(user.roles).toEqual(['user']);
-    expect(user.active_services).toEqual([]);
+    expect(first.status).toBe(200);
+    const user = await first.json<Record<string, unknown>>();
+    expect(user).toMatchObject({ subject: identity.sub, email: identity.email, name: 'Mario Rossi', roles: ['user'], active_services: [] });
+    expect((await again.json<{ id: string }>()).id).toBe(user.id);
   });
 
-  it('register twice is a conflict', async () => {
-    const headers = auth(uniqueId());
-    await call(`${URL}/register`, { method: 'POST', ...jsonBody({ name: 'Mario' }, headers) });
+  it('me without a name in the token uses the email', async () => {
+    const identity = someone({ name: undefined });
 
-    const response = await call(`${URL}/register`, { method: 'POST', ...jsonBody({ name: 'Mario' }, headers) });
+    const user = await (await call(`${URL}/me`, { headers: await apiToken(identity) })).json<{ name: string }>();
 
-    expect(response.status).toBe(409);
-    expect((await response.json<{ error: string }>()).error).toBe('ConflictError');
+    expect(user.name).toBe(identity.email);
   });
 
-  it('register requires a token', async () => {
-    const response = await call(`${URL}/register`, { method: 'POST', ...jsonBody({ name: 'Mario' }) });
+  it('me refuses an email the provider did not verify', async () => {
+    const response = await call(`${URL}/me`, { headers: await apiToken(someone({ email_verified: false })) });
 
     expect(response.status).toBe(401);
-    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
   });
 
-  it('register rejects an empty name', async () => {
-    const response = await call(`${URL}/register`, { method: 'POST', ...jsonBody({ name: '' }, auth(uniqueId())) });
-
-    expect(response.status).toBe(422);
-    expect((await response.json<{ error: string }>()).error).toBe('ValidationError');
-  });
-
-  it('me returns the authenticated user', async () => {
-    const userId = uniqueId();
-
-    const response = await call(`${URL}/me`, { headers: auth(userId, 'editor') });
+  it('me returns the mock user of a mock token', async () => {
+    const response = await call(`${URL}/me`, { headers: auth('mock-editor', 'editor') });
 
     expect(response.status).toBe(200);
-    const user = await response.json<Record<string, unknown>>();
-    expect(user.id).toBe(userId);
-    expect(user.roles).toEqual(['editor']);
+    expect(await response.json()).toMatchObject({ id: 'mock-editor', roles: ['editor'] });
   });
 
   it('me requires a token', async () => {
     const response = await call(`${URL}/me`);
 
     expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
   });
 
   it('me rejects a malformed token with 401, not 500', async () => {
@@ -63,5 +53,11 @@ describe('auth router', () => {
 
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'UnauthorizedError', message: 'Invalid token format' });
+  });
+
+  it('me answers 502 when the sign-in is not configured', async () => {
+    const response = await call(`${URL}/me`, { headers: await apiToken(someone()) }, { OIDC_ISSUER: '' });
+
+    expect(response.status).toBe(502);
   });
 });

@@ -17,6 +17,10 @@ export class UserRepository {
     return (await this.db.select().from(users).where(eq(users.subject, subject)).get()) ?? null;
   }
 
+  async findByEmail(email: string): Promise<UserInDB | null> {
+    return (await this.db.select().from(users).where(eq(users.email, email)).get()) ?? null;
+  }
+
   async existsByEmail(email: string): Promise<boolean> {
     const row = await this.db.select({ id: users.id }).from(users).where(eq(users.email, email)).get();
     return row !== undefined;

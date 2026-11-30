@@ -5,13 +5,15 @@ compatibility_date = "2024-01-01"
 [vars]
 LOG_LEVEL = "info"
 API_VERSION = "1.1.0"
-AUTH_JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
-AUTH_ISSUER = "https://securetoken.google.com/sybilla-firebase"
-AUTH_AUDIENCE = "sybilla-firebase"
 CORS_ORIGINS = "*"
 API_TITLE = "Base API"
 SWAGGER_ENABLED = "true"
 AUDIT_LOG_RETENTION_DAYS = "90"
+# Sign-in: the Cloudflare Access for SaaS application (OIDC) of the project, see "Setup di Cloudflare Access" in AGENTS.md.
+# OIDC_ISSUER = https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client_id>
+# The client secret is a secret: wrangler secret put OIDC_CLIENT_SECRET
+OIDC_ISSUER = ""
+OIDC_CLIENT_ID = ""
 
 [[d1_databases]]
 binding = "DB"

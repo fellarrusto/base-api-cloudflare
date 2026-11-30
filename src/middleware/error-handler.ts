@@ -8,6 +8,7 @@ import {
   ForbiddenError,
   InvalidInputError,
   NotFoundError,
+  OAuthError,
   ServiceUnavailableError,
   UnauthorizedError,
 } from '../core/exceptions';
@@ -26,16 +27,22 @@ const STATUS_CODES: [new (...args: any[]) => AppError, ContentfulStatusCode][] =
 ];
 
 function errorResponse(c: Context, status: ContentfulStatusCode, body: ErrorResponse) {
-  if (status === 401) c.header('WWW-Authenticate', 'Bearer');
+  if (status === 401) c.header('WWW-Authenticate', c.get('authChallenge') ?? 'Bearer');
   return c.json(body, status);
 }
 
 /**
- * Global error handler (app.onError): AppError subclasses map to their status
- * code, HTTPException passes through, anything else becomes a generic 500 whose
- * details are logged, never sent to the client.
+ * Global error handler (app.onError): OAuthError answers in the OAuth format,
+ * the other AppError subclasses map to their status code, HTTPException passes
+ * through, anything else becomes a generic 500 whose details are logged, never
+ * sent to the client.
  */
 export const handleError: ErrorHandler = (err, c) => {
+  if (err instanceof OAuthError) {
+    c.header('Cache-Control', 'no-store');
+    if (err.status === 401) c.header('WWW-Authenticate', c.get('authChallenge') ?? 'Bearer');
+    return c.json({ error: err.code, error_description: err.message }, err.status);
+  }
   if (err instanceof AppError) {
     const status = STATUS_CODES.find(([cls]) => err instanceof cls)?.[1] ?? 400;
     return errorResponse(c, status, { error: err.name, message: err.message });
